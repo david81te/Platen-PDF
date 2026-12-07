@@ -2017,6 +2017,7 @@ const ACTIONS = {
   redo: async () => { setInfo(await run('redo')); await refresh(); },
   find: () => openFind(),
   replace: () => promptReplace(),
+  present: () => startPresentation(),
   compare: async () => {
     const state = await run('tab_list');
     const others = (state ? state.tabs : []).filter((t) => t.open && !t.active);
@@ -2955,6 +2956,10 @@ function setZoom(mode, value) {
 $('zoomin').onclick = () => setZoom('fixed', S.zoom * 1.2);
 $('zoomout').onclick = () => setZoom('fixed', S.zoom / 1.2);
 $('zoomfit').onclick = () => setZoom(S.zoomMode === 'width' ? 'page' : 'width');
+$('presentbtn').onclick = () => {
+  if (!S.info) { toast('Open a document first.', 'err'); return; }
+  startPresentation();
+};
 const zoompick = $('zoompick');
 if (zoompick) {
   zoompick.onchange = () => {
@@ -3003,6 +3008,8 @@ renderAccount();
 // Re-fit when the window changes size, which is what maximising does.
 let resizeTimer = null;
 window.addEventListener('resize', () => {
+  // Presenting covers the viewer; it is fitted again when presenting ends.
+  if (PRESENT.on) { presentResized(); return; }
   // The pane that is not in front has changed size too.
   queueQuietRepaint();
   if (!S.info || S.zoomMode === 'fixed') return;
@@ -3075,6 +3082,11 @@ document.addEventListener('keydown', (e) => {
   else if (ctrl && e.key.toLowerCase() === 'z') { e.preventDefault(); ACTIONS.undo(); }
   else if (ctrl && e.key.toLowerCase() === 'y') { e.preventDefault(); ACTIONS.redo(); }
   else if (ctrl && e.key.toLowerCase() === 'f') { e.preventDefault(); openFind(); }
+  // Acrobat's key for full screen, so hands that know it find it here.
+  else if (ctrl && e.key.toLowerCase() === 'l') {
+    e.preventDefault();
+    if (S.info) startPresentation();
+  }
   // An arrow nudges the selection when there is one, and turns the page when
   // there is not. This has to be tested before the paging branches below,
   // which would otherwise swallow Left and Right.
@@ -3090,6 +3102,218 @@ document.addEventListener('keydown', (e) => {
   }
   else if (e.key === 'Escape') { cancelEdit(); setTool('select'); }
 });
+
+/* ---------- presenting ----------
+
+   Full screen, one page at a time on black, the way Acrobat's full screen
+   mode works. Ctrl+L, View > Present full screen or the button by the zoom
+   starts it from the page in front; Esc leaves, and the viewer is left on
+   the page the presentation ended on.
+
+   The backend only takes the window's frame and taskbar away and gives them
+   back. Each page is drawn here at the screen's own resolution, and the next
+   and previous ones are drawn ahead, so a click turns the page at once. */
+
+const PRESENT = {
+  on: false, tab: null, page: 0, count: 0, sizes: null, cache: new Map(),
+  shown: -1, gen: 0, typed: '', wheelAt: 0, idleTimer: null, hintTimer: null,
+  resizeTimer: null,
+};
+
+function presentBox(index) {
+  const size = PRESENT.sizes[index] || PRESENT.sizes[0];
+  const fit = Math.min(window.innerWidth / size.width, window.innerHeight / size.height);
+  return { fit, width: Math.floor(size.width * fit), height: Math.floor(size.height * fit) };
+}
+
+// Kept as promises, so a page asked for while it is still being drawn ahead
+// waits for that drawing rather than starting another.
+function presentRender(index) {
+  if (index < 0 || index >= PRESENT.count) return Promise.resolve(null);
+  if (!PRESENT.cache.has(index)) {
+    const zoom = presentBox(index).fit * (window.devicePixelRatio || 1);
+    PRESENT.cache.set(index,
+      call('render', index, zoom, PRESENT.tab).catch(() => null));
+    // A long document is not held in memory a screenful at a time.
+    for (const key of [...PRESENT.cache.keys()]) {
+      if (Math.abs(key - PRESENT.page) > 2) PRESENT.cache.delete(key);
+    }
+  }
+  return PRESENT.cache.get(index);
+}
+
+async function presentShow(index) {
+  if (!PRESENT.on) return;
+  if (index >= PRESENT.count) { presentHint('Last page — Esc to leave'); return; }
+  if (index < 0) { presentHint('First page — Esc to leave'); return; }
+  PRESENT.page = index;
+  const gen = ++PRESENT.gen;
+  const data = await presentRender(index);
+  if (!PRESENT.on || gen !== PRESENT.gen) return;
+  if (!data) { presentHint('This page could not be shown.'); return; }
+  const box = presentBox(index);
+  const img = $('present-img');
+  img.src = data.image;
+  img.style.width = box.width + 'px';
+  img.style.height = box.height + 'px';
+  PRESENT.shown = index;
+  presentLinks(index, box, gen);
+  presentRender(index + 1);
+  presentRender(index - 1);
+}
+
+// Links to other pages work, as they do in Acrobat. Web links do not: a
+// presentation is no place for a document to open a browser over the room.
+async function presentLinks(index, box, gen) {
+  const host = $('present-links');
+  host.innerHTML = '';
+  host.style.width = box.width + 'px';
+  host.style.height = box.height + 'px';
+  let links = [];
+  try { links = (await call('link_list', index, PRESENT.tab)) || []; } catch (e) { links = []; }
+  if (!PRESENT.on || gen !== PRESENT.gen) return;
+  links.filter((l) => !l.uri && l.page >= 0).forEach((l) => {
+    const a = el('a');
+    a.style.left = (l.rect[0] * box.fit) + 'px';
+    a.style.top = (l.rect[1] * box.fit) + 'px';
+    a.style.width = ((l.rect[2] - l.rect[0]) * box.fit) + 'px';
+    a.style.height = ((l.rect[3] - l.rect[1]) * box.fit) + 'px';
+    a.onclick = (e) => { e.stopPropagation(); presentShow(l.page); };
+    host.appendChild(a);
+  });
+}
+
+function presentHint(text, ms = 1800) {
+  const hint = $('present-hint');
+  hint.textContent = text;
+  hint.classList.add('on');
+  clearTimeout(PRESENT.hintTimer);
+  PRESENT.hintTimer = setTimeout(() => hint.classList.remove('on'), ms);
+}
+
+// The pointer hides while nobody is moving it, and comes back when they do.
+function presentAwake() {
+  const host = $('present');
+  host.classList.remove('idle');
+  clearTimeout(PRESENT.idleTimer);
+  PRESENT.idleTimer = setTimeout(() => host.classList.add('idle'), 1500);
+}
+
+// Going full screen is the window's business and takes a moment; the page is
+// fitted to the screen once the window has actually filled it.
+async function presentSettled() {
+  for (let i = 0; i < 40; i++) {
+    if (window.innerWidth >= screen.width - 2 && window.innerHeight >= screen.height - 2) break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  await new Promise((r) => requestAnimationFrame(() => r()));
+}
+
+function presentResized() {
+  if (PRESENT.shown < 0) return;            // still going full screen
+  clearTimeout(PRESENT.resizeTimer);
+  PRESENT.resizeTimer = setTimeout(() => {
+    PRESENT.cache.clear();
+    presentShow(PRESENT.page);
+  }, 150);
+}
+
+async function startPresentation() {
+  if (PRESENT.on || !S.info) return;
+  cancelEdit();
+  closeBubble();
+  document.querySelectorAll('.menu').forEach((m) => m.classList.remove('open'));
+  const sizes = S.sizes || await run('page_sizes');
+  if (!sizes || !sizes.length) return;
+  Object.assign(PRESENT, {
+    on: true, tab: PANES[focusedPane].tab, page: S.page, count: S.info.page_count,
+    sizes, cache: new Map(), shown: -1, typed: '', wheelAt: 0,
+  });
+  $('present-img').removeAttribute('src');
+  $('present-links').innerHTML = '';
+  $('present').hidden = false;
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  presentAwake();
+  await run('present', true);
+  await presentSettled();
+  if (!PRESENT.on) return;
+  await presentShow(PRESENT.page);
+  presentHint('Page ' + (PRESENT.page + 1) + ' of ' + PRESENT.count + ' — Esc to leave', 2600);
+}
+
+async function stopPresentation() {
+  if (!PRESENT.on) return;
+  PRESENT.on = false;
+  PRESENT.gen++;
+  PRESENT.cache.clear();
+  clearTimeout(PRESENT.idleTimer);
+  clearTimeout(PRESENT.resizeTimer);
+  // Black until the window has its frame back, rather than a glimpse of the
+  // editor stretched across the whole screen.
+  await run('present', false);
+  $('present').hidden = true;
+  $('present').classList.remove('idle');
+  $('present-hint').classList.remove('on');
+  $('present-img').removeAttribute('src');
+  // Left on the page the presentation ended on, as Acrobat does.
+  if (S.info && PANES[focusedPane].tab === PRESENT.tab) await gotoPage(PRESENT.page);
+  else await drawPage();
+}
+
+// Taken before anything else hears it: while presenting, no key may edit,
+// save or close the document underneath.
+window.addEventListener('keydown', (e) => {
+  if (!PRESENT.on) return;
+  e.stopImmediatePropagation();
+  // Alt+F4 and Alt+Tab belong to Windows, presenting or not.
+  if (e.altKey) return;
+  e.preventDefault();
+  const key = e.key;
+  const ctrl = e.ctrlKey || e.metaKey;
+  if (key === 'Escape' || (ctrl && key.toLowerCase() === 'l')) { stopPresentation(); return; }
+  if (ctrl) return;
+  // A page number typed and then Enter goes to that page.
+  if (/^[0-9]$/.test(key)) {
+    PRESENT.typed = (PRESENT.typed + key).slice(-6);
+    presentHint('Go to page ' + PRESENT.typed + ' — Enter');
+    return;
+  }
+  if (key === 'Enter' && PRESENT.typed) {
+    const n = parseInt(PRESENT.typed, 10);
+    PRESENT.typed = '';
+    if (n >= 1 && n <= PRESENT.count) presentShow(n - 1);
+    else presentHint('There is no page ' + n + '.');
+    return;
+  }
+  PRESENT.typed = '';
+  const back = e.shiftKey && (key === ' ' || key === 'Enter');
+  if (back || ['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace', 'p', 'P'].includes(key)) {
+    presentShow(PRESENT.page - 1);
+  } else if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter', 'n', 'N'].includes(key)) {
+    presentShow(PRESENT.page + 1);
+  } else if (key === 'Home') {
+    presentShow(0);
+  } else if (key === 'End') {
+    presentShow(PRESENT.count - 1);
+  }
+}, true);
+
+// A click goes on, a right-click goes back, and the wheel turns one page per
+// notch - Acrobat's defaults.
+$('present').addEventListener('click', () => { if (PRESENT.on) presentShow(PRESENT.page + 1); });
+$('present').addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  if (PRESENT.on) presentShow(PRESENT.page - 1);
+});
+$('present').addEventListener('wheel', (e) => {
+  e.preventDefault();
+  if (!PRESENT.on || !e.deltaY) return;
+  const now = Date.now();
+  if (now - PRESENT.wheelAt < 250) return;
+  PRESENT.wheelAt = now;
+  presentShow(PRESENT.page + (e.deltaY > 0 ? 1 : -1));
+}, { passive: false });
+$('present').addEventListener('mousemove', presentAwake);
 
 window.openOnStart = async (path) => {
   const info = await busyRun('Opening…', 'open_path', path);

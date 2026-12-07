@@ -134,9 +134,45 @@ class Api:
         self._startup_paths = []
         self._comparison = None      # last comparison result, kept for the UI
         self._title = version.APP_NAME
+        self._maximised = False
+        self._presenting = False
+        self._was_maximised = False
+        self._screen_lock = threading.Lock()
 
     def attach_window(self, window):
         self._window = window
+        # Remembered so leaving full screen can put the window back as it was:
+        # pywebview always comes back from full screen as a normal window.
+        window.events.maximized += lambda: setattr(self, "_maximised", True)
+        window.events.restored += lambda: setattr(self, "_maximised", False)
+
+    @endpoint(locked=False)
+    def present(self, on=True):
+        """Full screen for presenting, and back to the window as it was.
+
+        The page draws the presentation itself; this only takes the window's
+        frame, caption and taskbar away and gives them back. Leaving puts a
+        maximised window back maximised and repaints the caption, which
+        pywebview leaves in Windows' colours.
+        """
+        on = bool(on)
+        with self._screen_lock:
+            if self._window is None or on == self._presenting:
+                return {"on": self._presenting}
+            from . import titlebar
+            if on:
+                self._was_maximised = self._maximised
+                titlebar.presenting = True
+                self._presenting = True
+                self._window.toggle_fullscreen()
+            else:
+                self._presenting = False
+                self._window.toggle_fullscreen()
+                titlebar.presenting = False
+                if self._was_maximised:
+                    self._window.maximize()
+                titlebar.paint()
+            return {"on": self._presenting}
 
     @endpoint(locked=False)
     def window_title(self, name=None):
@@ -799,10 +835,11 @@ class Api:
         return result
 
     @endpoint
-    def link_list(self, index):
+    def link_list(self, index, tab=None):
         # Already as shown: MuPDF reports links through the page's turn,
         # though it takes them, like everything else, unturned.
-        return annots.links(self._session.require(), int(index))
+        # A tab can be named so a presentation keeps to its own document.
+        return annots.links(self._session_for(tab).require(), int(index))
 
     @endpoint
     def link_add(self, index, rect, uri="", target_page=None):

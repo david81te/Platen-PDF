@@ -37,6 +37,11 @@
         <li data-act="compare">Compare with…</li>
       </ul>
     </div>
+    <div class="menu" data-menu="view"><span>View</span>
+      <ul>
+        <li data-act="present">Present full screen<em>Ctrl+L</em></li>
+      </ul>
+    </div>
     <div class="menu" data-menu="pages"><span>Pages</span>
       <ul>
         <li data-act="rotateL">Rotate left</li>
@@ -138,6 +143,7 @@
       <option value="fixed" hidden>Custom</option>
     </select>
     <button id="zoomfit" title="Toggle fit width / fit page">⤢</button>
+    <button id="presentbtn" title="Present full screen (Ctrl+L) - Esc to leave"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="9" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6.6 4.9v4.2L10 7Z" fill="currentColor"/><path d="M5 14h6M8 11.5V14" stroke="currentColor" stroke-width="1.3" fill="none"/></svg></button>
   </div>
 </div>
 
@@ -222,6 +228,12 @@
 <div id="modal-back"><div id="modal"></div></div>
 <div id="toast"></div>
 <div id="busy"><div class="spinner"></div><span id="busytext">Working…</span></div>
+
+<div id="present" hidden>
+  <img id="present-img" alt="">
+  <div id="present-links"></div>
+  <div id="present-hint"></div>
+</div>
 
 <script src="app.js"></script>
 </body>

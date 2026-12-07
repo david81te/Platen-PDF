@@ -594,3 +594,25 @@ body.dragging-tab .dtab { pointer-events: none; }
   line-height: 20px;
 }
 .tabmerge:hover { color: var(--ink); background: var(--panel); }
+
+/* ---- presenting ---- */
+/* Above everything, the update notice and toasts included: an audience sees
+   the page and nothing else. */
+#present {
+  position: fixed; inset: 0; z-index: 1000; background: #000;
+  display: grid; place-items: center; overflow: hidden; user-select: none;
+}
+#present[hidden] { display: none; }
+#present.idle, #present.idle * { cursor: none; }
+#present-img, #present-links { grid-area: 1 / 1; }
+#present-img { display: block; background: #fff; }
+#present-img:not([src]) { visibility: hidden; }
+#present-links { position: relative; }
+#present-links a { position: absolute; cursor: pointer; }
+#present-hint {
+  position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%);
+  padding: 7px 14px; border-radius: 7px; background: #000c; color: #e8ecf4;
+  font-size: 13px; pointer-events: none; opacity: 0; transition: opacity .4s;
+}
+#present-hint.on { opacity: 1; }
+#presentbtn svg { display: block; margin: 0 auto; }

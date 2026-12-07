@@ -74,8 +74,16 @@ def _set(hwnd: int, attribute: int, value: int) -> bool:
     return result == 0
 
 
+# Full screen has no caption, and pywebview hides the border there. Going full
+# screen maximises the window, which runs paint() from the maximised event -
+# and that would put a grey line back round a presentation.
+presenting = False
+
+
 def paint(hwnd: int | None = None) -> bool:
     """Darken one window's caption, or every window this process owns."""
+    if presenting:
+        return False
     targets = [hwnd] if hwnd else _our_windows()
     painted = False
     for target in targets:

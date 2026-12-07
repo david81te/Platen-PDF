@@ -261,6 +261,15 @@ def drive(window):
         except Exception as exc:
             note(False, "menu: " + act, "threw while running: %r" % (exc,))
             continue
+        if act == "present":
+            # Full screen covers everything the rest of the suite clicks, so
+            # it is left again here. test_present checks it properly.
+            presenting = js("PRESENT.on")
+            js("stopPresentation()")
+            time.sleep(1.5)
+            if not presenting:
+                note(False, "menu: " + act, "did not start presenting")
+                continue
 
         bad = errors_since()
         after = js("(function(){return S.info ? S.info.page_count : -1})()")
