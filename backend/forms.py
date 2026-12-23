@@ -136,6 +136,32 @@ def _find_xref(page: fitz.Page, xref: int):
     raise PdfError("That form field is no longer on this page.")
 
 
+def drop_xfa(doc: fitz.Document) -> bool:
+    """Take away a form's XFA copy of itself, once its fields have changed.
+
+    IRS forms, and many other government forms, hold every field twice: as
+    ordinary form fields, and as an XFA form with its own copy of the values.
+    Acrobat, Reader and Edge read the XFA copy whenever there is one. We fill
+    the ordinary fields, as MuPDF and Chrome read them, so a W-9 filled in
+    here showed blank in Acrobat - its XFA copy still held the empty values
+    it came with. Once the fields have changed that copy is stale, so it
+    goes, and every viewer reads the same fields (pdftk's drop_xfa and
+    iText's removeXfaForm do the same). Undo brings it back with the rest.
+    """
+    catalog = doc.pdf_catalog()
+    kind, value = doc.xref_get_key(catalog, "AcroForm")
+    if kind == "xref":
+        holder, key = int(value.split()[0]), "XFA"
+    elif kind == "dict":
+        holder, key = catalog, "AcroForm/XFA"
+    else:
+        return False
+    if doc.xref_get_key(holder, key)[0] == "null":
+        return False
+    doc.xref_set_key(holder, key, "null")
+    return True
+
+
 def _apply(widget, value) -> None:
     """Put a value into one widget, in the form that kind of widget takes."""
     if widget.field_type == fitz.PDF_WIDGET_TYPE_CHECKBOX:
@@ -169,6 +195,7 @@ def set_widget(doc: fitz.Document, page_no: int, xref: int, value) -> dict:
     if widget.field_flags & 1:
         raise PdfError("That field is read only.")
     _apply(widget, value)
+    drop_xfa(doc)
     return _describe(widget, page_no)
 
 
@@ -184,6 +211,7 @@ def set_value(doc: fitz.Document, page_no: int, name: str, value) -> dict:
                     and candidate.field_type == fitz.PDF_WIDGET_TYPE_RADIOBUTTON
                     and on_state(candidate) == wanted):
                 _apply(candidate, wanted)
+                drop_xfa(doc)
                 return _describe(candidate, page_no)
         choices = [on_state(c) for c in page.widgets()
                    if (c.field_name or "") == name
@@ -192,6 +220,7 @@ def set_value(doc: fitz.Document, page_no: int, name: str, value) -> dict:
         raise PdfError("%r is not one of the options for %s: %s"
                        % (wanted, name, ", ".join(choices) or "none found"))
     _apply(widget, value)
+    drop_xfa(doc)
     return _describe(widget, page_no)
 
 
@@ -236,6 +265,9 @@ def add_field(doc: fitz.Document, page_no: int, kind: str, rect: list[float],
         doc.xref_set_key(made.xref, "MK/R", str(page.rotation))
         made = next(w for w in page.widgets() if w.xref == made.xref)
         made.update()
+    # The XFA copy does not know about the new field, so Acrobat would not
+    # show it.
+    drop_xfa(doc)
     return {"name": widget.field_name, "kind": kind}
 
 
@@ -243,6 +275,7 @@ def delete_field(doc: fitz.Document, page_no: int, name: str) -> dict:
     page = doc[page_no]
     widget = _find(page, name)
     page.delete_widget(widget)
+    drop_xfa(doc)
     return {"ok": True}
 
 

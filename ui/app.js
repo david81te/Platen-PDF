@@ -548,15 +548,51 @@ function hitFor(xref) {
   return document.querySelector('.fieldhit[data-xref="' + xref + '"]');
 }
 
-async function setField(field, value) {
-  // By xref, never by name: a radio group's buttons all share one name, so
-  // by name every button in the group is the first button, and choosing the
-  // third option recorded the first.
-  const r = await run('form_set_widget', S.page, field.xref, value);
-  if (!r) return null;
-  await refresh(false);
-  if (S.tool === 'field') drawInspector();
-  return r;
+// Every field write still on its way to the backend, so a save can wait for
+// them rather than racing them.
+let fieldWrites = Promise.resolve();
+let fieldWriteCount = 0;
+
+function setField(field, value) {
+  fieldWriteCount += 1;
+  const write = (async () => {
+    // By xref, never by name: a radio group's buttons all share one name, so
+    // by name every button in the group is the first button, and choosing
+    // the third option recorded the first.
+    const r = await run('form_set_widget', S.page, field.xref, value);
+    if (!r) return null;
+    await refresh(false);
+    if (S.tool === 'field') drawInspector();
+    return r;
+  })();
+  fieldWrites = fieldWrites.then(() => write).catch(() => {});
+  return write;
+}
+
+// Typing in a form field is stored when the field is left. Saving or closing
+// with the cursor still in one has to store it first: otherwise the save
+// writes the file without it, the document does not even count as changed,
+// and closing asks nothing - which is how a filled-in W-9 came out blank.
+async function commitTyping() {
+  if (S.editing && S.editing.commit) S.editing.commit();
+  const box = document.activeElement;
+  if (box && /^ff\d+$/.test(box.id) && box.tagName === 'INPUT'
+      && box.type !== 'checkbox' && box.type !== 'radio') {
+    const field = (S.fields || [])[Number(box.id.slice(2))];
+    const before = fieldWriteCount;
+    box.blur();                       // stores real typing through its change event
+    if (fieldWriteCount === before && field && box.value !== (field.value || '')) {
+      box.onchange();
+    }
+  }
+  await fieldWrites;
+}
+
+function isFormBox(node) {
+  // A key pressed with nothing focused comes from the document, which has
+  // no class list - asking it for one threw and stopped Ctrl+S saving.
+  if (!node || !node.classList) return false;
+  return node.classList.contains('fieldedit') || /^ff\d+$/.test(node.id || '');
 }
 
 async function toggleBox(field, hit) {
@@ -610,7 +646,7 @@ function openFieldEditor(field, hit) {
     fontSize: Math.max(9, Math.min(28, h * 0.62)) + 'px',
   });
   paneEl('overlay').appendChild(box);
-  S.editing = { box };
+  S.editing = { box, commit: () => finish(0) };
   box.focus();
   box.setSelectionRange(box.value.length, box.value.length);
 
@@ -634,6 +670,12 @@ function openFieldEditor(field, hit) {
     if (e.key === 'Escape') { done = true; cancelEdit(); }
     else if (e.key === 'Enter') { e.preventDefault(); finish(0); }
     else if (e.key === 'Tab') { e.preventDefault(); finish(e.shiftKey ? -1 : 1); }
+    // Kept from the window by the line above, so saving is handled here:
+    // Ctrl+S in a field used to do nothing at all.
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      ACTIONS.save();
+    }
   };
 }
 
@@ -1393,6 +1435,8 @@ async function switchTab(index) {
 }
 
 async function closeTab(index) {
+  // Typing still in a field counts as a change, so closing asks about it.
+  if (index === PANES[focusedPane].tab) await commitTyping();
   const state = await run('tab_list');
   const tab = state && state.tabs[index];
   if (tab && tab.dirty &&
@@ -2001,9 +2045,18 @@ const ACTIONS = {
     await refresh();
   },
   create: async () => { setInfo(await busyRun('Building PDF…', 'create_from_files')); await refresh(); },
-  save: async () => { const r = await busyRun('Saving…', 'save'); if (r && !r.cancelled) { setInfo(r); toast('Saved.', 'ok'); } },
-  saveas: async () => { const r = await busyRun('Saving…', 'save_as'); if (r && !r.cancelled) { setInfo(r); toast('Saved.', 'ok'); } },
+  save: async () => {
+    await commitTyping();
+    const r = await busyRun('Saving…', 'save');
+    if (r && !r.cancelled) { setInfo(r); toast('Saved.', 'ok'); }
+  },
+  saveas: async () => {
+    await commitTyping();
+    const r = await busyRun('Saving…', 'save_as');
+    if (r && !r.cancelled) { setInfo(r); toast('Saved.', 'ok'); }
+  },
   close: async () => {
+    await commitTyping();
     await run('close_doc');
     resetPerDocumentState();
     setInfo({ open: false });
@@ -3068,6 +3121,11 @@ $('panes').addEventListener('wheel', (e) => {
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
     e.preventDefault(); openFind(); return;
+  }
+  // Saving from a form field's box in the side panel: what is in the box is
+  // stored first (ACTIONS.save sees to that).
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && isFormBox(e.target)) {
+    e.preventDefault(); ACTIONS.save(); return;
   }
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
   const ctrl = e.ctrlKey || e.metaKey;

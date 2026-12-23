@@ -54,6 +54,18 @@ records the wrong answer. Always address widgets by `xref`
 **Setting a checkbox rewrites its appearance stream**, so the page already
 draws the tick. Do not draw a second one in the overlay.
 
+**Many government forms (every IRS form) also carry an XFA copy of
+themselves**, with its own copy of every value, and Acrobat, Reader and Edge
+read that copy rather than the fields. We fill the ordinary fields, so a
+filled W-9 showed blank in Acrobat. `forms.drop_xfa` takes the stale copy
+away whenever a field changes; every field writer calls it. A new writer
+must too.
+
+**Typing in a form field is stored only when the field is left.** Save, Save
+As and closing call `commitTyping()` first; Ctrl+S inside a field used to do
+nothing at all, and since nothing had been stored the document did not even
+count as changed, so the typing vanished without a warning.
+
 **Elements inside the viewer are found by class, not id**, because the window
 can be split and there may be two of each. Pane 0 keeps the original ids for
 the benefit of existing tests. If you clear a class list on one of those
